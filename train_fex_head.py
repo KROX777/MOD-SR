@@ -334,7 +334,7 @@ def evaluate_tokens(params):
         num_layers=6,
     ).to(device)
     logger.info(f"Loading FEX head checkpoint from {params.fex_head_checkpoint}")
-    head_ckpt = torch.load(params.fex_head_checkpoint, map_location=device)
+    head_ckpt = safe_torch_load(params.fex_head_checkpoint, map_location=device)
     if isinstance(head_ckpt, dict):
         if "model_state_dict" in head_ckpt:
             head_state = head_ckpt["model_state_dict"]

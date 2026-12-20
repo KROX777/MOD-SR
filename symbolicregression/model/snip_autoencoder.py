@@ -80,29 +80,30 @@ def build_snip_symbolic_encoder(
     params: Any,
     env: Any,
 ) -> SNIPSymbolicEncoder:
-    if hasattr(checkpoint, "encoder"):
-        encoder_f_model = checkpoint.encoder
-    elif isinstance(checkpoint, dict) and "encoder_f" in checkpoint:
-        encoder_f_model = SNIP_TransformerModel(
-            params,
-            env.equation_id2word,
-            is_encoder=True,
-            with_output=False,
-            use_prior_embeddings=False,
-            positional_embeddings=getattr(params, "enc_positional_embeddings", "sinusoidal"),
+    if not isinstance(checkpoint, dict) or "encoder_f" not in checkpoint:
+        raise ValueError(
+            f"SNIP checkpoint must be a dict with 'encoder_f' key. "
+            f"Got type={type(checkpoint).__name__}, "
+            f"keys={list(checkpoint.keys()) if isinstance(checkpoint, dict) else 'N/A'}"
         )
-        try:
-            encoder_f_model.load_state_dict(strip_module_prefix(checkpoint["encoder_f"]), strict=True)
-        except RuntimeError as exc:
-            expected_vocab = len(env.equation_id2word)
-            ckpt_vocab = checkpoint["encoder_f"]["embeddings.weight"].shape[0]
-            raise RuntimeError(
-                "Failed to load SNIP encoder_f. "
-                f"Environment vocab size={expected_vocab}, checkpoint vocab size={ckpt_vocab}. "
-                "This usually means the current environment/tokenizer config does not match the SNIP checkpoint."
-            ) from exc
-    else:
-        raise ValueError("Cannot find encoder_f in SNIP checkpoint")
+    encoder_f_model = SNIP_TransformerModel(
+        params,
+        env.equation_id2word,
+        is_encoder=True,
+        with_output=False,
+        use_prior_embeddings=False,
+        positional_embeddings=getattr(params, "enc_positional_embeddings", "sinusoidal"),
+    )
+    try:
+        encoder_f_model.load_state_dict(strip_module_prefix(checkpoint["encoder_f"]), strict=True)
+    except RuntimeError as exc:
+        expected_vocab = len(env.equation_id2word)
+        ckpt_vocab = checkpoint["encoder_f"]["embeddings.weight"].shape[0]
+        raise RuntimeError(
+            "Failed to load SNIP encoder_f. "
+            f"Environment vocab size={expected_vocab}, checkpoint vocab size={ckpt_vocab}. "
+            "This usually means the current environment/tokenizer config does not match the SNIP checkpoint."
+        ) from exc
     encoder = SNIPSymbolicEncoder(encoder_f_model)
     encoder.freeze()
     return encoder

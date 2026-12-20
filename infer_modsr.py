@@ -13,7 +13,7 @@ from symbolicregression.model.modsr_model import MODSRModel
 from generate_test_cases import generate_test_cases
 from tools.const_opt import refine
 from symbolicregression.metrics import compute_metrics
-from symbolicregression.utils import load_benchmark_test_cases, get_model
+from symbolicregression.utils import load_benchmark_test_cases, get_model, safe_torch_load
 
 logging.basicConfig(
     level=logging.INFO,
@@ -405,7 +405,7 @@ def main():
 
     # Load trained weights
     logger.info(f"Loading trained model from {params.model_path}")
-    checkpoint = torch.load(params.model_path, map_location=params.device)
+    checkpoint = safe_torch_load(params.model_path, map_location=params.device)
 
     if 'generator_state_dict' in checkpoint:
          model.generator.load_state_dict(checkpoint['generator_state_dict'])

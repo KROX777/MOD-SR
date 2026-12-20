@@ -1,7 +1,6 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import numpy as np
 import math
 import os
 import copy
@@ -16,13 +15,6 @@ from .snip_autoencoder import SNIPLatentAutoencoder, safe_torch_load as safe_tor
 from symbolicregression.utils import remove_module_prefix_dict, safe_torch_load
 
 logger = getLogger()
-
-def _register_numpy_scalar_for_torch_load():
-    try:
-        from torch.serialization import add_safe_globals
-        add_safe_globals([np.core.multiarray.scalar])
-    except Exception:
-        pass
 
 class E2EEncoder(nn.Module):
     """
@@ -1177,13 +1169,8 @@ class MODSRModel(nn.Module):
         - Output: N ∈ R^{N×d}, d=512
         """
         
-        # Load checkpoint (PyTorch 2.6+ requires weights_only=False)
-        _register_numpy_scalar_for_torch_load()
-        try:
-            checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
-        except:
-            checkpoint = torch.load(checkpoint_path, map_location='cpu')
-        
+        checkpoint = safe_torch_load(checkpoint_path, map_location='cpu')
+
         # If the checkpoint is a ModelWrapper, use its embedder and encoder directly
         if hasattr(checkpoint, 'embedder') and hasattr(checkpoint, 'encoder'):
             print("Loading from ModelWrapper checkpoint")
@@ -1240,63 +1227,52 @@ class MODSRModel(nn.Module):
     def _load_snip_encoder(self, checkpoint_path, params, env):
         """
         Load encoder_y from a SNIP checkpoint as the numeric encoder
-        
-        Use SNIP_TransformerModel (not the full E2E pipeline)
-        Only the ['encoder_y'] part is used
+
+        SNIP checkpoints are always plain dicts with keys: embedder, encoder_y, encoder_f, decoder.
+        Only the ['encoder_y'] part is used here.
         """
-        
-        # Load checkpoint
-        _register_numpy_scalar_for_torch_load()
-        try:
-            checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
-        except:
-            checkpoint = torch.load(checkpoint_path, map_location='cpu')
-        
-        # If the checkpoint is a ModelWrapper, extract encoder_y
-        if hasattr(checkpoint, 'encoder'):
-            print("Loading SNIP encoder_y from ModelWrapper checkpoint")
-            encoder = SNIPEncoder(checkpoint.embedder, checkpoint.encoder)
-            return encoder
-        
-        # Otherwise load from dict format
-        else:
-            print("Loading from dict checkpoint")
-            
-            from .embedders import LinearPointEmbedder
-            from .snip_transformer import SNIP_TransformerModel
-            
-            # Build embedder and encoder separately
-            embedder = LinearPointEmbedder(params, env)
-            encoder_y = SNIP_TransformerModel(
-                params,
-                env.float_id2word,
-                is_encoder=True,
-                with_output=False,
-                use_prior_embeddings=True,
-                positional_embeddings=getattr(params, 'enc_positional_embeddings', 'sinusoidal'),
+
+        checkpoint = safe_torch_load(checkpoint_path, map_location='cpu')
+
+        if not isinstance(checkpoint, dict) or 'encoder_y' not in checkpoint:
+            raise ValueError(
+                f"SNIP checkpoint must be a dict with 'encoder_y' key. "
+                f"Got type={type(checkpoint).__name__}, "
+                f"keys={list(checkpoint.keys()) if isinstance(checkpoint, dict) else 'N/A'}"
             )
-            encoder = SNIPEncoder(embedder, encoder_y)
-            
-            # Load weights
-            if 'embedder' in checkpoint:
-                encoder.embedder.load_state_dict(remove_module_prefix_dict(checkpoint['embedder']))
-            if 'encoder_y' in checkpoint:
-                encoder.encoder_y.load_state_dict(remove_module_prefix_dict(checkpoint['encoder_y']))
-            
-            return encoder
+
+        from .embedders import LinearPointEmbedder
+        from .snip_transformer import SNIP_TransformerModel
+
+        embedder = LinearPointEmbedder(params, env)
+        encoder_y = SNIP_TransformerModel(
+            params,
+            env.float_id2word,
+            is_encoder=True,
+            with_output=False,
+            use_prior_embeddings=True,
+            positional_embeddings=getattr(params, 'enc_positional_embeddings', 'sinusoidal'),
+        )
+        encoder = SNIPEncoder(embedder, encoder_y)
+        encoder.embedder.load_state_dict(remove_module_prefix_dict(checkpoint['embedder']))
+        encoder.encoder_y.load_state_dict(remove_module_prefix_dict(checkpoint['encoder_y']))
+        return encoder
     
     def _load_snip_encoder_f(self, checkpoint_path, params, env):
         """
         Load SNIP encoder_f (symbolic encoder) for REPA
-        This encoder maps symbolic expressions into latent space
-        
-        The returned encoder must support return_features=True to obtain token-wise features
+
+        SNIP checkpoints are always plain dicts. encoder_f is the symbolic branch.
         """
-        try:
-            checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
-        except:
-            checkpoint = torch.load(checkpoint_path, map_location='cpu')
-        
+        checkpoint = safe_torch_load(checkpoint_path, map_location='cpu')
+
+        if not isinstance(checkpoint, dict) or 'encoder_f' not in checkpoint:
+            raise ValueError(
+                f"SNIP checkpoint must be a dict with 'encoder_f' key. "
+                f"Got type={type(checkpoint).__name__}, "
+                f"keys={list(checkpoint.keys()) if isinstance(checkpoint, dict) else 'N/A'}"
+            )
+
         from .snip_transformer import SNIP_TransformerModel
         
         class SNIPEncoderF(nn.Module):
@@ -1311,50 +1287,29 @@ class MODSRModel(nn.Module):
             
             def encode_tokens(self, token_ids, lengths, return_features=False):
                 """
-                Encode a symbolic expression token sequence
-                
                 Args:
-                    token_ids: (B, L) - token IDs of the symbolic expression
-                    lengths: (B,) - actual length of each sequence
-                    return_features: bool - whether to return token-wise features
-                
-                Returns:
-                    If return_features=True: (z_rep, features)
-                    Otherwise: z_rep
+                    token_ids: (B, L)
+                    lengths: (B,)
+                    return_features: bool
                 """
-                # SNIP_TransformerModel.fwd expects (S, B) format
                 token_ids_t = token_ids.transpose(0, 1)  # (L, B)
-                
-                # Call fwd with return_features
-                result = self.encoder_f('fwd', 
-                                       x=token_ids_t, 
-                                       lengths=lengths, 
-                                       causal=False,
-                                       return_features=return_features)
-                
-                return result
-        
-        # Load encoder_f from checkpoint
-        if hasattr(checkpoint, 'encoder'):
-            # ModelWrapper format
-            encoder_f_model = checkpoint.encoder
-        elif 'encoder_f' in checkpoint:
-            # Dict format
-            encoder_f_model = SNIP_TransformerModel(
-                params,
-                env.equation_id2word,
-                is_encoder=True,
-                with_output=False,
-                use_prior_embeddings=False,  # encoder_f has its own embeddings
-                positional_embeddings=getattr(params, 'enc_positional_embeddings', 'sinusoidal'),
-            )
+                return self.encoder_f('fwd',
+                                      x=token_ids_t,
+                                      lengths=lengths,
+                                      causal=False,
+                                      return_features=return_features)
 
-            encoder_f_model.load_state_dict(remove_module_prefix_dict(checkpoint['encoder_f']))
-        else:
-            raise ValueError("Cannot find encoder_f in checkpoint")
-        
-        encoder = SNIPEncoderF(encoder_f_model)
-        return encoder
+        encoder_f_model = SNIP_TransformerModel(
+            params,
+            env.equation_id2word,
+            is_encoder=True,
+            with_output=False,
+            use_prior_embeddings=False,
+            positional_embeddings=getattr(params, 'enc_positional_embeddings', 'sinusoidal'),
+        )
+        encoder_f_model.load_state_dict(remove_module_prefix_dict(checkpoint['encoder_f']))
+
+        return SNIPEncoderF(encoder_f_model)
     
     def forward(self, samples):
         """

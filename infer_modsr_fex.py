@@ -16,7 +16,7 @@ from symbolicregression.envs.fixed_tree_encoder import FixedTreeEncoder
 from generate_test_cases import generate_test_cases
 from tools.const_opt import refine
 from symbolicregression.metrics import compute_metrics
-from symbolicregression.utils import load_benchmark_test_cases, get_model
+from symbolicregression.utils import load_benchmark_test_cases, get_model, safe_torch_load
 
 logging.basicConfig(
     level=logging.INFO,
@@ -784,7 +784,7 @@ def main():
 
     # Load trained weights
     logger.info(f"Loading trained model from {params.model_path}")
-    checkpoint = torch.load(params.model_path, map_location=params.device, weights_only=False)
+    checkpoint = safe_torch_load(params.model_path, map_location=params.device)
 
     # Checkpoint format: {epoch, generator_state_dict, optimizer_state_dict, metrics, ema_params, repa_projector_state_dict}
     gen_sd = checkpoint['generator_state_dict']

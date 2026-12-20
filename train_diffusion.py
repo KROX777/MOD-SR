@@ -460,6 +460,9 @@ def save_checkpoint(model, optimizer, epoch, metrics, save_path):
     if raw_model.ema_params is not None:
         checkpoint['ema_params'] = raw_model.ema_params
     
+    if getattr(raw_model, 'encoder_trainable', False):
+        checkpoint['encoder_state_dict'] = raw_model.encoder.state_dict()
+
     # Save extra trainable components
     if raw_model.snip_projector is not None:
         checkpoint['snip_projector_state_dict'] = raw_model.snip_projector.state_dict()
@@ -497,6 +500,9 @@ def load_checkpoint(model, optimizer, checkpoint_path):
     
     if 'ema_params' in checkpoint:
         raw_model.ema_params = checkpoint['ema_params']
+
+    if 'encoder_state_dict' in checkpoint and getattr(raw_model, 'encoder_trainable', False):
+        raw_model.encoder.load_state_dict(checkpoint['encoder_state_dict'], strict=True)
     
     # Load extra trainable components
     if 'snip_projector_state_dict' in checkpoint and raw_model.snip_projector is not None:
@@ -583,7 +589,10 @@ def main(params):
 
     if params.encoder_type == 'e2e':
         checkpoint_path = params.e2e_checkpoint
-        logger.info(f"Loading E2E encoder from {checkpoint_path}")
+        if checkpoint_path:
+            logger.info(f"Loading E2E encoder from {checkpoint_path}")
+        else:
+            logger.info("Initializing E2E encoder from scratch")
     elif params.encoder_type == 'snip':
         checkpoint_path = params.snip_checkpoint
         logger.info(f"Loading SNIP encoder from {checkpoint_path}")
@@ -765,7 +774,7 @@ if __name__ == "__main__":
                         help='Encoder type: e2e (E2E encoder) or snip (SNIP encoder_y)')
     parser.add_argument('--e2e_checkpoint', type=str, 
                         default='./weights/e2e.pt',
-                        help='Path to E2E encoder checkpoint (for encoder_type=e2e)')
+                        help='Path to E2E encoder checkpoint; empty string initializes the E2E encoder from scratch')
     parser.add_argument('--snip_checkpoint', type=str,
                         default='./weights/snip-10dmax.pth',
                         help='Path to SNIP checkpoint (for encoder_type=snip)')

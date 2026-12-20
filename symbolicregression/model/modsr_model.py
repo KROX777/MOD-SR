@@ -965,19 +965,31 @@ class MODSRModel(nn.Module):
             except Exception as vis_err:
                 logger.warning("Failed to initialize guidance video recorder: %s", vis_err)
 
-        # Numerical Data Encoder (frozen)
-        if checkpoint_path is not None:
+        # An empty checkpoint selects a randomly initialized E2E encoder for
+        # joint training with the diffusion model.
+        no_pretrained_encoder = checkpoint_path is None or str(checkpoint_path).strip() == ""
+        if no_pretrained_encoder:
+            if encoder_type != 'e2e':
+                raise ValueError(
+                    "Training an encoder from scratch is only supported for "
+                    "encoder_type='e2e', got %r" % encoder_type
+                )
+            self.encoder = self._build_random_e2e_encoder(params, env)
+            logger.info(
+                "Using randomly initialized trainable E2E encoder; "
+                "training encoder and diffusion model jointly"
+            )
+        elif checkpoint_path is not None:
             if encoder_type == 'e2e':
                 self.encoder = self._load_e2e_encoder(checkpoint_path, params, env)
             elif encoder_type == 'snip':
                 self.encoder = self._load_snip_encoder(checkpoint_path, params, env)
             else:
                 raise ValueError(f"Unknown encoder_type: {encoder_type}")
-        else:
-            raise ValueError("Must provide checkpoint_path")
         
-        # Freeze encoder
-        self.encoder.freeze()
+        self.encoder_trainable = no_pretrained_encoder
+        if not self.encoder_trainable:
+            self.encoder.freeze()
         
         # Get the encoder output dimension
         encoder_latent_dim = getattr(params, 'latent_dim', 512)
@@ -1158,6 +1170,22 @@ class MODSRModel(nn.Module):
         
         # Move to device
         self.to(self.device)
+
+    def _build_random_e2e_encoder(self, params, env):
+        """Create the standard E2E numerical encoder without pretrained weights."""
+        from .embedders import LinearPointEmbedder
+        from .transformer import TransformerModel
+
+        embedder = LinearPointEmbedder(params, env)
+        encoder_y = TransformerModel(
+            params,
+            env.float_id2word,
+            is_encoder=True,
+            with_output=False,
+            use_prior_embeddings=True,
+            positional_embeddings=getattr(params, 'enc_positional_embeddings', 'learnable'),
+        )
+        return E2EEncoder(embedder, encoder_y)
     
     def _load_e2e_encoder(self, checkpoint_path, params, env):
         """
@@ -1326,9 +1354,12 @@ class MODSRModel(nn.Module):
         """
         device = self.device
         
-        # Encode numeric data (using the frozen encoder)
-        with torch.no_grad():
-            encoder_output = self.encoder.encode_from_samples(samples)  # Can be (L, B, D) or (B, S, D)
+        # Keep the encoder graph only for scratch-trained E2E encoders.
+        if self.encoder_trainable:
+            encoder_output = self.encoder.encode_from_samples(samples)
+        else:
+            with torch.no_grad():
+                encoder_output = self.encoder.encode_from_samples(samples)
         
         if encoder_output.dim() == 3:
             # Sequence features: (B, S, D) - SNIP with return_features=True

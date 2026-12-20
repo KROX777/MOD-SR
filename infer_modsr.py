@@ -394,19 +394,30 @@ def main():
 
     env = build_env(params)
 
+    # Load the checkpoint first so scratch-trained E2E encoders can be
+    # reconstructed without requiring the original pretrained encoder file.
+    logger.info(f"Loading trained model from {params.model_path}")
+    checkpoint = safe_torch_load(params.model_path, map_location=params.device)
+    checkpoint_has_encoder = (
+        isinstance(checkpoint, dict) and 'encoder_state_dict' in checkpoint
+    )
+    if checkpoint_has_encoder and params.encoder_type == 'e2e':
+        checkpoint_path = None
+    elif params.encoder_type == 'e2e':
+        checkpoint_path = params.e2e_checkpoint
+    else:
+        checkpoint_path = params.snip_checkpoint
+
     # Load model
     logger.info("Creating MODSR model...")
     model = MODSRModel(
         params=params,
         env=env,
-        checkpoint_path=params.e2e_checkpoint if params.encoder_type == 'e2e' else params.snip_checkpoint,
+        checkpoint_path=checkpoint_path,
         encoder_type=params.encoder_type,
     )
 
     # Load trained weights
-    logger.info(f"Loading trained model from {params.model_path}")
-    checkpoint = safe_torch_load(params.model_path, map_location=params.device)
-
     if 'generator_state_dict' in checkpoint:
          model.generator.load_state_dict(checkpoint['generator_state_dict'])
          logger.info("Loaded generator_state_dict")
@@ -421,6 +432,10 @@ def main():
         except:
             logger.warning("Could not load state dict directly, trying to load generator only")
             pass
+
+    if checkpoint_has_encoder and getattr(model, 'encoder_trainable', False):
+        model.encoder.load_state_dict(checkpoint['encoder_state_dict'], strict=True)
+        logger.info("Loaded trainable encoder state")
 
     model = model.to(params.device)
 

@@ -1,7 +1,9 @@
 # Training Pipeline 1: E2E/SNIP encoder conditioned DiffusionLM
-# 1. Training E2E/SNIP encoder as conditional input
+# 1. Train a randomly initialized E2E numerical encoder jointly with diffusion.
+#    Pass --e2e_checkpoint ./weights/e2e.pt to use the pretrained, frozen encoder.
 setsid torchrun --nproc_per_node=4 train_diffusion.py \
     --encoder_type e2e \
+    --e2e_checkpoint "" \
     --batch_size 64 \
     --dump_path ./dump_modsr_e2e \
     --lr 5e-5 \
